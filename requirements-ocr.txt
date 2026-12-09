@@ -1,0 +1,6 @@
+# Optional RapidOCR stack for the existing Python 3.14/CUDA 12 torch environment.
+# Run bash scripts/install-ocr.sh to install both dependencies and pinned local weights.
+# CPU may also use these wheels; do not install onnxruntime alongside onnxruntime-gpu.
+# Tesseract needs no pip packages: sudo dnf install tesseract tesseract-langpack-eng
+rapidocr==3.10.1
+onnxruntime-gpu==1.24.4

@@ -2,6 +2,7 @@
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 import re
+from time import perf_counter
 
 import pymupdf
 
@@ -9,6 +10,7 @@ from ..courses import CENSUS, HEADS
 from ..model import Block
 from .outline import Node, bookmarks, parse_pages
 from .tags import from_origin, origins, read_tags
+from .triage import page_record
 
 
 def norm(text):
@@ -88,14 +90,44 @@ def atoms(page, tag_index, courseleaf):
                    tag.table if tag else '', tag.row if tag else '')
 
 
-def extract(path, page_spec=None):
+def extract(path, page_spec=None, structure='auto', ocr_backend='tesseract', ocr_device='cpu', ocr_workers=1):
+    from .layout import LayoutState, PageLines, layout_atoms, lines_from_dict, running_matter
+
     blocks = []
     with pymupdf.open(path) as doc:
         pages = parse_pages(page_spec, len(doc))
-        outline = bookmarks(doc)
-        tags, inventory = read_tags(path, pages)
+        tagged_pages = set()
+        tags, inventory = read_tags(path, pages, tagged_pages)
+        records = {p: page_record(doc[p-1], p in tagged_pages, structure) for p in pages}
+        route_counts = Counter(r['route'] for r in records.values())
+        outline = bookmarks(doc) if route_counts['tags'] else []
         courseleaf = 'courseleaf' in doc.metadata.get('creator', '').casefold()
         metadata = dict(doc.metadata)
+        geometric = {}
+        ocr_seconds = ocr_load_seconds = 0.
+        engine = None
+        if route_counts['ocr']:
+            from .ocr import make_ocr_engine, parallel_pages
+
+            t = perf_counter()
+            engine = make_ocr_engine(ocr_backend, ocr_device)
+            ocr_load_seconds = perf_counter()-t
+            targets = [p for p, record in records.items() if record['route'] == 'ocr']
+            t = perf_counter()
+            recognized = (parallel_pages(path, targets, ocr_backend, ocr_workers) if ocr_workers > 1
+                          else (engine.page_lines(doc[p-1]) for p in targets))
+            for i, result in enumerate(recognized, 1):
+                geometric[result.page] = result
+                if i % 50 == 0:
+                    print(f'  OCR {i}/{len(targets)} pages', flush=True)
+            ocr_seconds = perf_counter()-t
+        native_flags = pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES
+        for number, record in records.items():
+            if record['route'] == 'layout':
+                textpage = doc[number-1].get_textpage(flags=native_flags)
+                d = textpage.extractDICT()
+                geometric[number] = PageLines(number, d['width'], d['height'], lines_from_dict(d, textpage.extractWORDS()))
+        running = running_matter(geometric[p] for p in pages if p in geometric)
         nodes = {n.id: n for n in outline}
         by_page = defaultdict(list)
         unique = {}
@@ -104,15 +136,23 @@ def extract(path, page_spec=None):
         queue = sorted(unique.values(), key=lambda n: (n.page, n.y, len(n.parents)))
         for n in queue:
             by_page[n.page].append(n)
-        cursor, current, locals_ = 0, (), []
+        cursor, current, locals_, inferred = 0, (), [], []
+        previous_route = None
+        layout_state = LayoutState()
         table_scope, pages_without_text = {}, []
         for page in pages:
-            for_next = by_page[page]
+            tagged = records[page]['route'] == 'tags'
+            if not tagged and previous_route == 'tags':
+                bridge = current + tuple(n for _, n in locals_)
+                inferred = [(level*10, node) for level, node in enumerate(bridge, 1)]
+            previous_route = records[page]['route']
             by_name = defaultdict(list)
-            for n in for_next:
-                by_name[norm(n.name)].append(n)
-            p = doc[page-1]
-            lines = list(atoms(p, tags.get(page, {}), courseleaf))
+            if tagged:
+                for n in by_page[page]:
+                    by_name[norm(n.name)].append(n)
+                lines = list(atoms(doc[page-1], tags.get(page, {}), courseleaf))
+            else:
+                lines = list(layout_atoms(geometric[page], running, state=layout_state))
             if not lines:
                 pages_without_text.append(page)
             previous_table = ''
@@ -122,13 +162,20 @@ def extract(path, page_spec=None):
                 if match and abs(match.y-a.y) > 65:
                     match = None
                 # Bookmark destinations may sit below the top of their printed heading.
-                while cursor < len(queue) and ((queue[cursor].page, queue[cursor].y) <= (page, a.y + 2)
+                while tagged and cursor < len(queue) and ((queue[cursor].page, queue[cursor].y) <= (page, a.y + 2)
                       or match is not None and queue[cursor] == match):
                     current = queue[cursor].scope
                     locals_ = []
                     cursor += 1
                 kind = a.kind
-                if match:
+                if not tagged:
+                    if kind == 'heading':
+                        while inferred and inferred[-1][0] >= a.level:
+                            inferred.pop()
+                        node = Node(a.id, a.text, page, a.y, tuple(n for _, n in inferred))
+                        nodes[node.id] = node
+                        inferred.append((a.level, a.id))
+                elif match:
                     current, locals_, kind = match.scope, [], 'heading'
                 elif kind == 'heading':
                     while locals_ and locals_[-1][0] >= a.level:
@@ -136,7 +183,8 @@ def extract(path, page_spec=None):
                     node = Node(a.id, a.text, page, a.y, current + tuple(n for _, n in locals_))
                     nodes[node.id] = node
                     locals_.append((a.level, a.id))
-                scope = current + tuple(n for _, n in locals_)
+                scope = (current + tuple(n for _, n in locals_) if tagged else
+                         tuple(n for _, n in inferred))
                 if a.table and a.kind == 'cell':
                     if a.table != previous_table:
                         # A table can resume on a later page; chart scope remains that of its first row.
@@ -146,8 +194,19 @@ def extract(path, page_spec=None):
                 elif kind not in {'artifact', 'note'}:
                     previous_table = ''
                 path_names = tuple(nodes[x].name for x in scope if x in nodes)
-                blocks.append(Block(page, a.id, a.text, kind, path_names, scope, a.table, a.row, a.x))
+                blocks.append(Block(page, a.id, a.text, kind, path_names, scope, a.table, a.row, a.x,
+                                    records[page]['route']))
+        layout_pages = set(geometric)
         stats = dict(pdf_pages=len(doc), pages_read=len(pages), outline_headings=len(outline), tags=dict(inventory),
-                     pages_without_text=pages_without_text, tag_cells=sum(b.kind == 'cell' for b in blocks),
-                     courseleaf=courseleaf)
+                     pages_without_text=pages_without_text,
+                     tag_cells=sum(b.kind == 'cell' and b.page not in layout_pages for b in blocks),
+                     layout_cells=sum(b.kind == 'cell' and b.page in layout_pages for b in blocks),
+                     courseleaf=courseleaf and bool(outline) and not layout_pages, structure_mode=structure,
+                     document_route=next(iter(route_counts)) if len(route_counts) == 1 else 'mixed',
+                     document_has_tags=doc.xref_get_key(doc.pdf_catalog(), 'StructTreeRoot')[0] != 'null',
+                     route_counts=dict(route_counts),
+                     page_routes=list(records.values()), ocr_seconds=ocr_seconds, ocr_load_seconds=ocr_load_seconds,
+                     ocr_backend=ocr_backend if engine else None, ocr_device=ocr_device if engine else None,
+                     ocr_engine=(engine.status | {'pages_processed': route_counts['ocr'], 'workers': ocr_workers}
+                                 if engine else None))
     return blocks, nodes, metadata, stats

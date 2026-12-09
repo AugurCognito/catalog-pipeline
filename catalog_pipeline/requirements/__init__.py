@@ -124,7 +124,9 @@ def links(program, courses):
                 child.raw('requirement_item_raw', *spans, sep='\t')
                 child.put('requirement_pdf_pages', page_spans(spans), *spans)
                 child.put('requirement_source_block_ids', [s.block.id for s in spans], *spans)
-                child.put('group_link_basis', 'tagged_curriculum_row' if table else 'course_list_or_rule', *spans)
+                basis = ('course_list_or_rule' if not table else
+                         'tagged_curriculum_row' if a.structure_route in ('tags', '') else 'inferred_curriculum_row')
+                child.put('group_link_basis', basis, *spans)
                 if code:
                     child.put('course_reference_pdf_pages', [source.block.page], source)
                     child.put('course_reference_source_block_ids', [source.block.id], source)

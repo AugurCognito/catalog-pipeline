@@ -1,5 +1,8 @@
 import argparse
 from collections import Counter
+from contextlib import contextmanager
+import fcntl
+import gc
 from hashlib import file_digest
 from itertools import batched
 import json
@@ -9,13 +12,15 @@ import sys
 from time import perf_counter, process_time
 
 from . import programs, university
-from .classify import load, select
+from .classify import LAYA_FORMAT, load, select
 from .classify.labels import PROGRAM, UNIVERSITY
 from .courses import parse_courses
 from .export import export, template_counts
 from .model import ROOT, TABLES
 from .requirements import links
 from .structure import extract
+from .structure.outline import parse_pages
+from .structure.triage import ROUTES
 
 
 def label_batches(classifier, blocks, vocabulary, size, threshold):
@@ -39,15 +44,59 @@ def positive_int(value):
     return n
 
 
+@contextmanager
+def classifier_slot(path):
+    if path is None:
+        yield
+        return
+    with path.open('a') as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+def classify(args, front, narrative, timings):
+    count = len(front)+len(narrative)
+    print(f'Classifying {count} prose blocks ({len(front)} front matter, {len(narrative)} program) '
+          f'with {args.classifier}/{args.device}', flush=True)
+    t = perf_counter()
+    with classifier_slot(args.classifier_lock):
+        timings['classifier_queue_seconds'] = perf_counter()-t if args.classifier_lock else 0.
+        t = perf_counter()
+        classifier = load(args.classifier, args.device, args.threads, args.laya_format)
+        timings['classifier_load_seconds'] = perf_counter()-t
+        threshold = args.threshold if args.threshold is not None else getattr(classifier, 'threshold', .2)
+        info = ({'input_format': classifier.input_format, 'revision': classifier.revision}
+                if args.classifier == 'laya' else {})
+        t = perf_counter()
+        front_labels = label_batches(classifier, front, UNIVERSITY, args.batch_size, threshold)
+        labels = label_batches(classifier, narrative, PROGRAM, args.batch_size, threshold)
+        vram = 0.
+        if args.device == 'cuda':
+            classifier.torch.cuda.synchronize()
+            vram = classifier.torch.cuda.max_memory_reserved() / 2**20
+        timings['classification_seconds'] = perf_counter()-t
+        if args.classifier == 'clef-replay':
+            info.update(recorded_blocks_matched=classifier.covered, unclassified=classifier.missing,
+                        fixture_input_tokens=classifier.recorded_input_tokens)
+        if args.classifier_lock and args.device == 'cuda':
+            torch = classifier.torch
+            del classifier
+            gc.collect()
+            torch.cuda.empty_cache()
+    return front_labels, labels, threshold, vram, info
+
+
 def run(args):
     started, cpu = perf_counter(), process_time()
     timings = {}
     with args.pdf.open('rb') as f:
         document_id = file_digest(f, 'sha256').hexdigest()
-    blocks, _, metadata, structure = extract(args.pdf, args.pages)
+    blocks, _, metadata, structure = extract(args.pdf, args.pages, args.structure, args.ocr_backend,
+                                             args.ocr_device, args.ocr_workers)
     timings['structure_seconds'] = perf_counter()-started
     print(f"Read {structure['pages_read']}/{structure['pdf_pages']} pages: {len(blocks)} blocks, "
-          f"{structure['tag_cells']} tagged table cells", flush=True)
+          f"{structure['tag_cells']} tagged / {structure['layout_cells']} inferred table cells, "
+          f"routes {structure['route_counts']}", flush=True)
     t = perf_counter()
     school = university.identity(blocks, metadata, document_id)
     courses, census = parse_courses(blocks, school.id)
@@ -63,7 +112,7 @@ def run(args):
     if not degree:
         warnings.append('No programs were extracted from the selected pages')
     if structure['pages_without_text']:
-        warnings.append(f"{len(structure['pages_without_text'])} selected pages have no extractable text; OCR not run")
+        warnings.append(f"{len(structure['pages_without_text'])} selected pages have no text after their selected route")
     for warning in warnings:
         print(f'WARNING: {warning}', file=sys.stderr, flush=True)
     for c in courses.values():
@@ -72,21 +121,17 @@ def run(args):
     relevant = {b.id for p in degree for b in p.direct if programs.eligible(b)}
     relevant.update(b.id for p in degree for b, _ in p.shared if programs.eligible(b))
     narrative = [b for b in blocks if b.id in relevant]
-    t = perf_counter()
-    classifier = load(args.classifier, args.device, args.threads)
-    timings['classifier_load_seconds'] = perf_counter()-t
-    threshold = args.threshold if args.threshold is not None else getattr(classifier, 'threshold', .2)
+    eligible_front, eligible_program = len(front), len(narrative)
+    if args.classifier_pages:
+        selected = set(parse_pages(args.classifier_pages, structure['pdf_pages']))
+        front = [b for b in front if b.page in selected]
+        narrative = [b for b in narrative if b.page in selected]
+        if limited := eligible_front+eligible_program-len(front)-len(narrative):
+            warning = f'Classifier page selection left {limited} eligible prose blocks unclassified'
+            warnings.append(warning)
+            print(f'WARNING: {warning}', file=sys.stderr, flush=True)
     count = len(front)+len(narrative)
-    print(f'Classifying {count} prose blocks ({len(front)} front matter, {len(narrative)} program) '
-          f'with {args.classifier}/{args.device}', flush=True)
-    t = perf_counter()
-    front_labels = label_batches(classifier, front, UNIVERSITY, args.batch_size, threshold)
-    labels = label_batches(classifier, narrative, PROGRAM, args.batch_size, threshold)
-    vram = 0
-    if args.device == 'cuda' and args.classifier != 'clef-replay':
-        classifier.torch.cuda.synchronize()
-        vram = classifier.torch.cuda.max_memory_reserved() / 2**20
-    timings['classification_seconds'] = perf_counter()-t
+    front_labels, labels, threshold, vram, classifier_info = classify(args, front, narrative, timings)
     t = perf_counter()
     university.materialize(school, [b for b in blocks if university.is_front(b, structure['courseleaf'])], front_labels)
     by_scope = {b.scope[-1]: b for b in blocks if b.kind == 'heading' and b.scope}
@@ -122,20 +167,21 @@ def run(args):
                                 for name, rows in tables.items()}, 'warnings': warnings,
               'classifier': {'name': args.classifier, 'device': args.device, 'batch_size': args.batch_size,
                              'cpu_threads': args.threads, 'threshold': threshold, 'front_blocks': len(front),
-                             'program_blocks': len(narrative),
+                             'program_blocks': len(narrative), 'eligible_front_blocks': eligible_front,
+                             'eligible_program_blocks': eligible_program,
+                             'page_selection': args.classifier_pages or args.pages or 'all',
                              'structural_blocks': sum(b.kind in {'heading', 'artifact', 'cell', 'course'} for b in blocks),
                              'unselected_blocks': len(blocks)-count,
-                             'blocks_per_second': count / max(timings['classification_seconds'], .000001)},
+                             'blocks_per_second': count / max(timings['classification_seconds'], .000001),
+                             **classifier_info},
               'timings': timings, 'peak_rss_mib': resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1024,
+              'peak_child_rss_mib': resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss/1024,
               'peak_reserved_vram_mib': vram,
               'cost': {'paid_requests': 0, 'api_usd': 0., 'compute_cost_included': False}}
-    if args.classifier == 'clef-replay':
-        report['classifier'].update(recorded_blocks_matched=classifier.covered, unclassified=classifier.missing,
-                                    fixture_input_tokens=classifier.recorded_input_tokens)
-        if classifier.missing:
-            warning = f'Clef replay has no recorded result for {classifier.missing}/{count} prose blocks'
-            report['warnings'].append(warning)
-            print(f'WARNING: {warning}', file=sys.stderr, flush=True)
+    if args.classifier == 'clef-replay' and classifier_info['unclassified']:
+        warning = f"Clef replay has no recorded result for {classifier_info['unclassified']}/{count} prose blocks"
+        report['warnings'].append(warning)
+        print(f'WARNING: {warning}', file=sys.stderr, flush=True)
     (args.out/'report.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
     print(f'Wrote {args.out} ({", ".join(str(n) for n in counts.values())} rows)', flush=True)
     return report
@@ -146,8 +192,15 @@ def main(argv=None):
     command = parser.add_subparsers(dest='command', required=True)
     r = command.add_parser('run')
     r.add_argument('pdf', type=Path)
-    r.add_argument('--classifier', choices=('gliner2', 'laya', 'clef-replay'), required=True)
+    r.add_argument('--classifier', choices=('gliner2', 'laya', 'clef-replay'), default='laya')
     r.add_argument('--device', choices=('cpu', 'cuda'), default='cpu')
+    r.add_argument('--structure', choices=ROUTES, default='auto')
+    r.add_argument('--ocr-backend', default='tesseract', help='OCR engine used only on OCR-routed pages')
+    r.add_argument('--ocr-device', choices=('cpu', 'cuda'), default='cpu')
+    r.add_argument('--ocr-workers', type=positive_int, default=1, help='parallel OCR processes (CPU only)')
+    r.add_argument('--laya-format', choices=('legacy', 'text-only', 'prose'), default=LAYA_FORMAT)
+    r.add_argument('--classifier-pages', help='limit prose inference only, leaving structural extraction on --pages')
+    r.add_argument('--classifier-lock', type=Path, help='serialize the classifier stage of concurrent jobs')
     r.add_argument('--out', type=Path, required=True)
     r.add_argument('--pages', help='1-based PDF pages: 28,46,606-607,1789-1791')
     r.add_argument('--batch-size', type=positive_int, default=4)
@@ -158,6 +211,10 @@ def main(argv=None):
         parser.error('--threshold must be in (0, 1]')
     if args.classifier == 'clef-replay' and args.device != 'cpu':
         parser.error('Clef replay does not use CUDA')
+    if args.ocr_device == 'cuda' and args.ocr_workers > 1:
+        parser.error('parallel OCR workers are CPU only')
+    if args.ocr_device == 'cuda' and args.ocr_backend == 'tesseract':
+        parser.error('Tesseract is CPU only')
     run(args)
 
 

@@ -10,6 +10,7 @@ dependencies = ["PyMuPDF>=1.28,<2", "pikepdf>=10,<11"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+benchmark = ["numpy>=2", "Pillow>=11", "psutil>=6"]
 gliner2 = ["gliner2[local]>=2.2,<3"]
 laya = ["laya>=0.5.13,<0.6"]
 

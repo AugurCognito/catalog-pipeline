@@ -18,6 +18,7 @@ class Block:
     table: str = ''
     row: str = ''
     x: float = 0.
+    structure_route: str = ''
 
     def span(self, start=0, end=None):
         return Span(self, start, len(self.text) if end is None else end)

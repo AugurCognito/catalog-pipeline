@@ -1,4 +1,5 @@
 """Backends share one contract: one mapping of label -> probability per block."""
+from importlib.metadata import version
 import os
 from typing import Protocol
 
@@ -6,6 +7,7 @@ from ..model import Block
 from .clef import ClefReplay
 
 GLINER_MODEL = 'fastino/GLiNER2.5-Decide'
+LAYA_FORMAT = 'text-only'
 
 
 class Classifier(Protocol):
@@ -51,7 +53,7 @@ class GLiNER:
 class Laya:
     threshold = .2
 
-    def __init__(self, device, threads):
+    def __init__(self, device, threads, input_format=LAYA_FORMAT):
         self.torch = torch_device(device, threads)
         from laya import Router
         if device == 'cuda':
@@ -59,13 +61,24 @@ class Laya:
         self.router = Router(device=device, vega=False, max_loaded=1)
         self.agent = self.router.load('english')
         self.device = device
+        self.input_format = input_format
+        self.revision = (self.agent.model_id, self.agent.revision, version('laya'), self.torch.__version__)
         if self.agent.device.type != device:
             raise RuntimeError(f'Laya loaded on {self.agent.device}, expected {device}')
 
     def predict(self, blocks, labels):
-        questions = {'kind': {'type': 'choice', 'instructions': 'What kind of university catalog text is this?',
-                              'criteria': {k: v for k, v in labels.items()}}}
-        requests = [{'state': context(b), 'questions': questions, 'model': 'english'} for b in blocks]
+        return self.predict_format(blocks, labels, self.input_format)
+
+    def predict_format(self, blocks, labels, mode):
+        criteria = labels
+        instructions = 'What kind of university catalog text is this?'
+        if mode == 'prose':
+            criteria = {k: v for k, v in labels.items()
+                        if k not in {'heading_or_title', 'requirement_table_row', 'course_description_entry'}}
+            instructions = 'Classify the content of this university catalog passage. Choose other if none apply.'
+        questions = {'kind': {'type': 'choice', 'instructions': instructions, 'criteria': criteria}}
+        requests = [{'state': context(b) if mode == 'legacy' else b.text,
+                     'questions': questions, 'model': 'english'} for b in blocks]
         fallback = self.agent.cpu_fallback_count
         rows = self.router.predict_batch(requests, batch_size=len(blocks))
         if self.agent.device.type != self.device or self.agent.cpu_fallback_count != fallback:
@@ -73,10 +86,12 @@ class Laya:
         return [dict.fromkeys(labels, 0.) | row['answers']['kind']['probabilities'] for row in rows]
 
 
-def load(kind, device='cpu', threads=4):
+def load(kind, device='cpu', threads=4, laya_format=LAYA_FORMAT):
     if kind == 'clef-replay':
         return ClefReplay()
-    return {'gliner2': GLiNER, 'laya': Laya}[kind](device, threads)
+    if kind == 'laya':
+        return Laya(device, threads, laya_format)
+    return GLiNER(device, threads)
 
 
 def select(scores, threshold):
