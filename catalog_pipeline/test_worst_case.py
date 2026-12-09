@@ -61,7 +61,8 @@ def test_degraded_auburn_cli_slice(tmp_path, variant, route):
         selected = list(range(1, 6))
     out = tmp_path/'result'
     subprocess.run([sys.executable, '-m', 'catalog_pipeline', 'run', str(pdf), '--classifier', 'clef-replay',
-                    '--structure', 'auto', '--pages', ','.join(map(str, selected)), '--out', str(out)],
+                    '--structure', 'auto', '--pages', ','.join(map(str, selected)), '--out', str(out),
+                    '--ocr-workers', '2' if route == 'ocr' else '1'],
                    cwd=ROOT, check=True)
     school, programs, courses, requirements = [read_csv(out/f'{key}.csv') for key in TABLES]
     assert len(school) == 1

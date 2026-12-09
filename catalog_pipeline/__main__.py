@@ -195,7 +195,8 @@ def main(argv=None):
     r.add_argument('--classifier', choices=('gliner2', 'laya', 'clef-replay'), default='laya')
     r.add_argument('--device', choices=('cpu', 'cuda'), default='cpu')
     r.add_argument('--structure', choices=ROUTES, default='auto')
-    r.add_argument('--ocr-backend', default='tesseract', help='OCR engine used only on OCR-routed pages')
+    r.add_argument('--ocr-backend', choices=('tesseract', 'rapidocr'), default='tesseract',
+                   help='OCR engine used only on OCR-routed pages')
     r.add_argument('--ocr-device', choices=('cpu', 'cuda'), default='cpu')
     r.add_argument('--ocr-workers', type=positive_int, default=1, help='parallel OCR processes (CPU only)')
     r.add_argument('--laya-format', choices=('legacy', 'text-only', 'prose'), default=LAYA_FORMAT)

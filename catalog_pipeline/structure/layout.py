@@ -683,4 +683,3 @@ def layout_atoms(page, running, *, state=None):
         l = physical_lines[i]
         if l.bbox[1] >= page.height/2:
             yield Atom(f'p{page.page:04d}:l{i}', l.text, l.bbox[1], l.bbox[0], kind='artifact')
-

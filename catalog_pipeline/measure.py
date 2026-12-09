@@ -66,4 +66,7 @@ if __name__ == '__main__':
     parser.add_argument('--metrics', required=True, type=Path)
     parser.add_argument('command', nargs=argparse.REMAINDER)
     args = parser.parse_args()
-    raise SystemExit(measure(args.command[1:] if args.command[0] == '--' else args.command, args.metrics))
+    command = args.command[1:] if args.command[:1] == ['--'] else args.command
+    if not command:
+        parser.error('a command to measure is required')
+    raise SystemExit(measure(command, args.metrics))
