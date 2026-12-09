@@ -43,3 +43,10 @@ def test_multiblock_later_credits():
                                 Block(1, 'b', 'Semester Hours: 3')], 'school')
     assert entries['AH 109'].values['credits_min'] == '3'
     assert entries['AH 109'].evidence['credits_min'][0].block.id == 'b'
+
+
+def test_wrapped_reference_is_counted_but_not_a_boundary():
+    blocks = [Block(1, 'a', 'AERO 2200 TITLE (2) Pr. MATH 1610 or\nMATH 1617. A description.')]
+    entries, stats = parse_courses(blocks, 'school')
+    assert stats['candidate_heads'] == 2 and stats['parsed_heads'] == 1
+    assert entries['AERO 2200'].values['prerequisites_raw'] == 'Pr. MATH 1610 or\nMATH 1617.'

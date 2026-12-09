@@ -99,16 +99,23 @@ def parse_courses(blocks, school_id, patterns=HEADS):
     unmatched = []
     buffer = []
 
+    def count(span, code):
+        official = any('courses of instruction' in p.casefold() or p.casefold() == 'course descriptions'
+                       for p in span.block.path)
+        census[code] += 1
+        if official:
+            central[code] += 1
+        return official
+
+    def miss(span, code):
+        unmatched.append({'code': code, 'page': span.block.page, 'block_id': span.block.id})
+
     def flush():
         if not buffer:
             return
         text = buffer[0].text
         code = normalize_code(CENSUS.match(text)['code'])
-        official = any('courses of instruction' in p.casefold() or p.casefold() == 'course descriptions'
-                       for p in buffer[0].block.path)
-        census[code] += 1
-        if official:
-            central[code] += 1
+        official = count(buffer[0], code)
         row = parse_entry(buffer, school_id, patterns)
         if row:
             successes[code] += 1
@@ -118,16 +125,26 @@ def parse_courses(blocks, school_id, patterns=HEADS):
             if code not in entries or rank > entries[code][0]:
                 entries[code] = rank, row
         else:
-            unmatched.append({'code': code, 'page': buffer[0].block.page, 'block_id': buffer[0].block.id})
+            miss(buffer[0], code)
         buffer.clear()
 
     for b in blocks:
         if b.kind in {'heading', 'cell', 'artifact'}:
             flush()
             continue
-        found = list(CENSUS.finditer(b.text))
+        found = []
+        for hit in CENSUS.finditer(b.text):
+            if hit.start() and not any(p.match(b.text[hit.start():]) for p in patterns):
+                # A course-code reference wrapped to the start of a visual line
+                # belongs to its existing paragraph, not a new course entry.
+                span = b.span(*hit.span('code'))
+                code = normalize_code(hit['code'])
+                count(span, code)
+                miss(span, code)
+            else:
+                found.append(hit)
         if not found:
-            if buffer and b.text and (b.kind == 'course' or b.page != buffer[-1].block.page
+            if buffer and b.text and (b.kind == 'course' or b.page == buffer[-1].block.page+1
                                      or buffer[-1].block.id == b.id):
                 buffer.append(b.span())
             elif buffer and not any(p.match('\n'.join(s.text for s in buffer)) for p in patterns):
