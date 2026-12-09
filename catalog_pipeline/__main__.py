@@ -62,11 +62,13 @@ def classify(args, front, narrative, timings, document_id):
     with classifier_slot(args.classifier_lock):
         timings['classifier_queue_seconds'] = perf_counter()-t if args.classifier_lock else 0.
         t = perf_counter()
-        classifier = load(args.classifier, args.device, args.threads, args.laya_format)
+        classifier = load(args.classifier, args.device, args.threads, args.laya_format,
+                          args.ollama_model, args.ollama_ctx)
         timings['classifier_load_seconds'] = perf_counter()-t
         threshold = args.threshold if args.threshold is not None else getattr(classifier, 'threshold', .2)
         info = ({'input_format': classifier.input_format, 'revision': classifier.revision}
-                if args.classifier == 'laya' else {})
+                if args.classifier == 'laya' else
+                {'revision': classifier.revision} if args.classifier == 'ollama' else {})
         t = perf_counter()
         front_labels, labels = {}, {}
         if args.reuse_laya_output:
@@ -86,6 +88,9 @@ def classify(args, front, narrative, timings, document_id):
             classifier.torch.cuda.synchronize()
             vram = classifier.torch.cuda.max_memory_reserved() / 2**20
         timings['classification_seconds'] = perf_counter()-t
+        if args.classifier == 'ollama':
+            info.update(model_calls=classifier.calls, cached_pages=classifier.cached,
+                        input_tokens=classifier.in_tokens, output_tokens=classifier.out_tokens)
         if args.classifier == 'clef-replay':
             info.update(recorded_blocks_matched=classifier.covered, unclassified=classifier.missing,
                         fixture_input_tokens=classifier.recorded_input_tokens)
@@ -206,7 +211,7 @@ def main(argv=None):
     command = parser.add_subparsers(dest='command', required=True)
     r = command.add_parser('run')
     r.add_argument('pdf', type=Path)
-    r.add_argument('--classifier', choices=('gliner2', 'laya', 'clef-replay'), default='laya')
+    r.add_argument('--classifier', choices=('gliner2', 'laya', 'clef-replay', 'ollama'), default='laya')
     r.add_argument('--device', choices=('cpu', 'cuda'), default='cpu')
     r.add_argument('--structure', choices=ROUTES, default='auto')
     r.add_argument('--ocr-backend', choices=('tesseract', 'rapidocr'), default='tesseract',
@@ -218,6 +223,8 @@ def main(argv=None):
     r.add_argument('--classifier-pages', help='limit prose inference only, leaving structural extraction on --pages')
     r.add_argument('--classifier-lock', type=Path, help='serialize the classifier stage of concurrent jobs')
     r.add_argument('--reuse-laya-output', type=Path, help='reuse exact text-only decisions from the same PDF')
+    r.add_argument('--ollama-model', default='qwen3.5:4b', help='model on the local Ollama server')
+    r.add_argument('--ollama-ctx', type=positive_int, default=4096)
     r.add_argument('--out', type=Path, required=True)
     r.add_argument('--pages', help='1-based PDF pages: 28,46,606-607,1789-1791')
     r.add_argument('--batch-size', type=positive_int, default=4)

@@ -5,6 +5,7 @@ from typing import Protocol
 
 from ..model import Block
 from .clef import ClefReplay
+from .ollama import Ollama
 
 GLINER_MODEL = 'fastino/GLiNER2.5-Decide'
 LAYA_FORMAT = 'text-only'
@@ -86,7 +87,9 @@ class Laya:
         return [dict.fromkeys(labels, 0.) | row['answers']['kind']['probabilities'] for row in rows]
 
 
-def load(kind, device='cpu', threads=4, laya_format=LAYA_FORMAT):
+def load(kind, device='cpu', threads=4, laya_format=LAYA_FORMAT, ollama_model=None, ollama_ctx=4096):
+    if kind == 'ollama':
+        return Ollama(ollama_model or 'qwen3.5:4b', ollama_ctx)
     if kind == 'clef-replay':
         return ClefReplay()
     if kind == 'laya':
