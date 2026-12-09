@@ -54,7 +54,7 @@ def classifier_slot(path):
         yield
 
 
-def classify(args, front, narrative, timings):
+def classify(args, front, narrative, timings, document_id):
     count = len(front)+len(narrative)
     print(f'Classifying {count} prose blocks ({len(front)} front matter, {len(narrative)} program) '
           f'with {args.classifier}/{args.device}', flush=True)
@@ -68,8 +68,19 @@ def classify(args, front, narrative, timings):
         info = ({'input_format': classifier.input_format, 'revision': classifier.revision}
                 if args.classifier == 'laya' else {})
         t = perf_counter()
-        front_labels = label_batches(classifier, front, UNIVERSITY, args.batch_size, threshold)
-        labels = label_batches(classifier, narrative, PROGRAM, args.batch_size, threshold)
+        front_labels, labels = {}, {}
+        if args.reuse_laya_output:
+            from .classify.reuse import load_text_only_labels
+
+            known = load_text_only_labels(args.reuse_laya_output, document_id, classifier, threshold)
+            front_labels = {b.id: known['front'][b.text] for b in front if b.text in known['front']}
+            labels = {b.id: known['program'][b.text] for b in narrative if b.text in known['program']}
+            info['reused_front_blocks'], info['reused_program_blocks'] = len(front_labels), len(labels)
+            print(f'Reused exact Laya labels for {len(front_labels)+len(labels)}/{count} prose blocks', flush=True)
+        front_labels.update(label_batches(classifier, [b for b in front if b.id not in front_labels], UNIVERSITY,
+                                          args.batch_size, threshold))
+        labels.update(label_batches(classifier, [b for b in narrative if b.id not in labels], PROGRAM,
+                                    args.batch_size, threshold))
         vram = 0.
         if args.device == 'cuda':
             classifier.torch.cuda.synchronize()
@@ -132,7 +143,7 @@ def run(args):
             warnings.append(warning)
             print(f'WARNING: {warning}', file=sys.stderr, flush=True)
     count = len(front)+len(narrative)
-    front_labels, labels, threshold, vram, classifier_info = classify(args, front, narrative, timings)
+    front_labels, labels, threshold, vram, classifier_info = classify(args, front, narrative, timings, document_id)
     t = perf_counter()
     university.materialize(school, [b for b in blocks if university.is_front(b, structure['courseleaf'])], front_labels)
     by_scope = {b.scope[-1]: b for b in blocks if b.kind == 'heading' and b.scope}
@@ -173,7 +184,9 @@ def run(args):
                              'page_selection': args.classifier_pages or args.pages or 'all',
                              'structural_blocks': sum(b.kind in {'heading', 'artifact', 'cell', 'course'} for b in blocks),
                              'unselected_blocks': len(blocks)-count,
-                             'blocks_per_second': count / max(timings['classification_seconds'], .000001),
+                             'blocks_per_second': (count-classifier_info.get('reused_front_blocks', 0)
+                                                   -classifier_info.get('reused_program_blocks', 0))
+                                                  / max(timings['classification_seconds'], .000001),
                              **classifier_info},
               'timings': timings, 'peak_rss_mib': resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1024,
               'peak_child_rss_mib': resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss/1024,
@@ -204,6 +217,7 @@ def main(argv=None):
     r.add_argument('--laya-format', choices=('legacy', 'text-only', 'prose'), default=LAYA_FORMAT)
     r.add_argument('--classifier-pages', help='limit prose inference only, leaving structural extraction on --pages')
     r.add_argument('--classifier-lock', type=Path, help='serialize the classifier stage of concurrent jobs')
+    r.add_argument('--reuse-laya-output', type=Path, help='reuse exact text-only decisions from the same PDF')
     r.add_argument('--out', type=Path, required=True)
     r.add_argument('--pages', help='1-based PDF pages: 28,46,606-607,1789-1791')
     r.add_argument('--batch-size', type=positive_int, default=4)
@@ -214,6 +228,8 @@ def main(argv=None):
         parser.error('--threshold must be in (0, 1]')
     if args.classifier == 'clef-replay' and args.device != 'cpu':
         parser.error('Clef replay does not use CUDA')
+    if args.reuse_laya_output and (args.classifier != 'laya' or args.laya_format != 'text-only'):
+        parser.error('--reuse-laya-output requires text-only Laya')
     if args.ocr_device == 'cuda' and args.ocr_workers > 1:
         parser.error('parallel OCR workers are CPU only')
     if args.ocr_device == 'cuda' and args.ocr_backend == 'tesseract':

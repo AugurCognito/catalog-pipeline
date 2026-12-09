@@ -24,9 +24,11 @@ run_one() {
         if [[ -n $scan_pages ]]; then extra+=(--pages "$scan_pages"); fi
         if [[ ${OCR_CHECKPOINT:-0} == 1 ]]; then extra+=(--ocr-checkpoint "$log/$name-ocr.sqlite"); fi
     fi
+    if [[ -n ${REUSE_LAYA_OUTPUT:-} ]]; then extra+=(--reuse-laya-output "$REUSE_LAYA_OUTPUT"); fi
     "$python" -m catalog_pipeline.measure --metrics "$log/$name-resources.json" -- \
-        "$python" -u -m catalog_pipeline run "$pdf" --structure auto --classifier laya --device cuda \
-        --classifier-pages "$classifier_pages" --classifier-lock "$log/cuda.lock" "${extra[@]}" --out "$out/$name" \
+        "$python" -u -m catalog_pipeline run "$pdf" --structure auto --classifier laya \
+        --device "${CLASSIFIER_DEVICE:-cuda}" --threads "${CLASSIFIER_THREADS:-4}" \
+        --classifier-pages "$classifier_pages" --classifier-lock "$log/classifier.lock" "${extra[@]}" --out "$out/$name" \
         > "$log/$name.log" 2>&1 || status=$?
     if (( status == 0 )); then
         "$python" -m catalog_pipeline.evaluate score "$out/$name" > "$log/$name-gold.json" || status=$?

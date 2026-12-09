@@ -33,7 +33,7 @@ Install `tesseract` and `tesseract-langpack-eng` in the dev distrobox for the de
 bash scripts/measure_worst_case.sh
 ```
 
-By default the benchmark script extracts all four PDFs fully, with Laya scoped to the same gold program/context pages (`--classifier-pages`); regular CLI runs classify all eligible prose. `SCAN_SCOPE=gold bash scripts/measure_worst_case.sh scan-clean scan-bad` uses the gold scan slice; `OCR_CHECKPOINT=1` enables a separate database for each scan. Use `RUN_DIR` and `OUT_DIR` to keep retries separate. Logs, scores and sampled process-tree resource data go under `runs/worst-case/`. See `REPORT-worst-case.md` for the comparison and limits.
+By default the benchmark script extracts all four PDFs fully, with Laya scoped to the same gold program/context pages (`--classifier-pages`); regular CLI runs classify all eligible prose. `SCAN_SCOPE=gold bash scripts/measure_worst_case.sh scan-clean scan-bad` uses the gold scan slice; `OCR_CHECKPOINT=1` enables a separate database for each scan. Use `RUN_DIR` and `OUT_DIR` to keep retries separate; `CLASSIFIER_DEVICE=cpu` explicitly selects CPU inference when CUDA is occupied. `--reuse-laya-output` can recover exact text-only labels from a completed run on the same PDF with the same model, threshold and pipeline version. Reused and newly classified blocks are counted separately. Logs, scores and sampled process-tree resource data go under `runs/worst-case/`. See `REPORT-worst-case.md` for the comparison and limits.
 
 ## Data contract
 
