@@ -15,7 +15,7 @@ def csv_value(value):
     return value
 
 
-def export(out, tables, blocks):
+def export(out, tables, blocks, labels):
     out.mkdir(parents=True, exist_ok=True)
     counts = {}
     with (out / 'evidence.csv').open('w', newline='', encoding='utf-8-sig') as f:
@@ -40,7 +40,10 @@ def export(out, tables, blocks):
                             evidence.writerow((table, row.id, key, s.block.page, s.block.id, s.start, s.end))
     with (out / 'blocks.jsonl').open('w', encoding='utf-8') as file:
         for b in blocks:
-            file.write(json.dumps(asdict(b), ensure_ascii=False, separators=(',', ':')) + '\n')
+            document = asdict(b)
+            if b.id in labels:
+                document['labels'] = sorted(labels[b.id])
+            file.write(json.dumps(document, ensure_ascii=False, separators=(',', ':')) + '\n')
     return counts
 
 

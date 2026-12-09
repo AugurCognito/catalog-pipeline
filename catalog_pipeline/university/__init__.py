@@ -30,8 +30,7 @@ def identity(blocks, metadata, document_id):
                         if (m := re.search(r'(?<!\w)'+re.escape(title)+r'(?!\w)', b.text))), None)
     institution = institution or next(((b, m) for b in front if (m := NAME.search(b.text))), None)
     year = next(((b, m) for b in front if 'calendar' in b.text.casefold() and (m := YEAR.search(b.text))), None)
-    year = year or next(((b, m) for b in front[:100] if YEAR.search(b.text)
-                         if (m := YEAR.search(b.text))), None)
+    year = year or next(((b, m) for b in front[:100] if (m := YEAR.search(b.text))), None)
     name = institution[1][0] if institution else ''
     school_id = SLUG.sub('-', name.lower()).strip('-') if name else f'local-{document_id[:12]}'
     years = f'{year[1][1]}-{year[1][2]}' if year else ''
@@ -67,19 +66,32 @@ def candidates(blocks, courseleaf):
     return [b for b in blocks if is_front(b, courseleaf) and eligible(b)]
 
 
+ANCHORS = {
+    'credit_hour_policy_raw': {'credit hour policy', 'definition of a credit hour'},
+    'course_numbering_policy_raw': {'course numbering system', 'course numbering'},
+    'catalog_rights_policy_raw': {'curriculum model change', 'graduate curriculum model change', 'catalog rights'},
+    'university_core_requirements_raw': {'core curriculum and general education outcomes', 'core curriculum requirements'},
+    'university_graduation_requirements_raw': {"bachelor's degree requirements", 'graduation requirements'},
+}
+
+
 def materialize(row, blocks, labels):
     by_field = {}
     for b in blocks:
+        if b.kind == 'artifact':
+            continue
         fields = set(labels.get(b.id, ()))
         paths = {x.casefold().strip() for x in b.path}
-        # Exact heading is stronger evidence than a classifier guessing the scope.
-        if 'mission' in paths and 'vision and mission' in paths:
+        # Exact heading is stronger scope evidence than a model classification.
+        if 'mission' in paths and 'vision and mission' in paths and b.kind == 'text':
             fields.add('university_mission_raw')
-        if paths & {'credit hour policy', 'definition of a credit hour'}:
+        for field, headings in ANCHORS.items():
+            if paths & headings:
+                fields.add(field)
+        if ('course numbering' in paths and b.kind == 'text'
+                and re.search(r'\b(?:denote|represent)\b.{0,75}\bsemester credit\b', b.text, re.I | re.S)):
             fields.add('credit_hour_policy_raw')
-        if paths & {'course numbering system', 'course numbering'}:
-            fields.add('course_numbering_policy_raw')
-        for f in fields & UNIVERSITY.keys() - {'other'}:
+        for f in fields & (UNIVERSITY.keys() - {'other'}):
             by_field.setdefault(f, []).append(b.span())
     for key, spans in by_field.items():
         row.raw(key, *spans)

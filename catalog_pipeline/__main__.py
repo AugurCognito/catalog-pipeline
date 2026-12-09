@@ -39,7 +39,7 @@ def run(args):
     timings = {}
     with args.pdf.open('rb') as f:
         document_id = file_digest(f, 'sha256').hexdigest()
-    blocks, nodes, metadata, structure = extract(args.pdf, args.pages)
+    blocks, _, metadata, structure = extract(args.pdf, args.pages)
     timings['structure_seconds'] = perf_counter()-started
     print(f"Read {structure['pages_read']}/{structure['pdf_pages']} pages: {len(blocks)} blocks, "
           f"{structure['tag_cells']} tagged table cells", flush=True)
@@ -75,8 +75,6 @@ def run(args):
     print(f'Classifying {count} prose blocks ({len(front)} front matter, {len(narrative)} program) '
           f'with {args.classifier}/{args.device}', flush=True)
     t = perf_counter()
-    if args.device == 'cuda' and args.classifier != 'clef-replay':
-        classifier.torch.cuda.reset_peak_memory_stats()
     front_labels = label_batches(classifier, front, UNIVERSITY, args.batch_size, threshold)
     labels = label_batches(classifier, narrative, PROGRAM, args.batch_size, threshold)
     vram = 0
@@ -85,12 +83,20 @@ def run(args):
         vram = classifier.torch.cuda.max_memory_reserved() / 2**20
     timings['classification_seconds'] = perf_counter()-t
     t = perf_counter()
-    university.materialize(school, front, front_labels)
+    university.materialize(school, [b for b in blocks if university.is_front(b, structure['courseleaf'])], front_labels)
     by_scope = {b.scope[-1]: b for b in blocks if b.kind == 'heading' and b.scope}
+    for c in courses.values():
+        code_span = c.evidence['course_code_raw'][0]
+        prefix = c.values['subject_prefix']
+        for sid in reversed(code_span.block.scope):
+            heading = by_scope.get(sid)
+            if heading and heading.text.rstrip().endswith(' - '+prefix):
+                c.raw('course_section_subject_raw', heading.span())
+                break
     requirements = []
     for p in degree:
         p.row.inherit(school, 'school_id', 'catalog_year')
-        programs.materialize(p, labels, nodes, by_scope)
+        programs.materialize(p, labels, by_scope)
         rs = links(p, courses)
         for row in rs:
             row.inherit(school, 'school_id', 'catalog_year')
@@ -98,7 +104,7 @@ def run(args):
     timings['materialization_seconds'] = perf_counter()-t
     t = perf_counter()
     tables = dict(zip(TABLES, ([school], [p.row for p in degree], list(courses.values()), requirements)))
-    counts = export(args.out, tables, blocks)
+    counts = export(args.out, tables, blocks, front_labels | labels)
     baseline = template_counts(ROOT / 'data/templates')
     timings['export_seconds'] = perf_counter()-t
     timings['total_seconds'] = perf_counter()-started
@@ -111,7 +117,9 @@ def run(args):
                                 for name, rows in tables.items()}, 'warnings': warnings,
               'classifier': {'name': args.classifier, 'device': args.device, 'batch_size': args.batch_size,
                              'cpu_threads': args.threads, 'threshold': threshold, 'front_blocks': len(front),
-                             'program_blocks': len(narrative), 'structural_blocks': len(blocks)-count,
+                             'program_blocks': len(narrative),
+                             'structural_blocks': sum(b.kind in {'heading', 'artifact', 'cell', 'course'} for b in blocks),
+                             'unselected_blocks': len(blocks)-count,
                              'blocks_per_second': count / max(timings['classification_seconds'], .000001)},
               'timings': timings, 'peak_rss_mib': resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1024,
               'peak_reserved_vram_mib': vram,

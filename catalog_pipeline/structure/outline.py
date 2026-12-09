@@ -1,7 +1,4 @@
-from collections import Counter
 from dataclasses import dataclass
-
-import pikepdf
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,31 +24,6 @@ def bookmarks(doc):
         if page > 0:
             result.append(node)
     return result
-
-
-def tag_inventory(path):
-    with pikepdf.open(path) as doc:
-        root = doc.Root.get('/StructTreeRoot')
-        if root is None:
-            return {}
-        roles = root.get('/RoleMap', {})
-        stack = [root.get('/K')]
-        seen, count = set(), Counter()
-        while stack:
-            item = stack.pop()
-            if isinstance(item, pikepdf.Array):
-                stack.extend(item)
-            elif isinstance(item, pikepdf.Dictionary):
-                if item.is_indirect:
-                    if item.objgen in seen:
-                        continue
-                    seen.add(item.objgen)
-                if t := item.get('/S'):
-                    role = str(t)
-                    count[str(roles.get(role, t)).lstrip('/')] += 1
-                if (child := item.get('/K')) is not None:
-                    stack.append(child)
-        return dict(count)
 
 
 def parse_pages(spec, count):

@@ -14,7 +14,7 @@ def test_parent_passages_inherited_without_blurring_scope():
     model = {parent.id: {'college_description'}, description.id: {'program_description'}}
     by_scope = {b.scope[-1]: b for b in blocks if b.kind == 'heading'}
     for p in (chemistry, physics):
-        materialize(p, model, {}, by_scope)
+        materialize(p, model, by_scope)
         assert p.row.values['college_description_raw'] == parent.text
         assert p.row.evidence['college_description_raw'][0].block.page == 1
     assert chemistry.row.values['degree_description_raw'] == description.text

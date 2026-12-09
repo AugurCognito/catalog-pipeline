@@ -50,9 +50,6 @@ class Row:
         spans = list(dict.fromkeys(s for s in sources if s.text.strip()))
         self.put(key, sep.join(s.text for s in spans), *spans)
 
-    def append(self, key, span):
-        self.raw(key, *self.evidence.get(key, ()), span)
-
     def inherit(self, other, *keys):
         for key in keys:
             self.put(key, other.values.get(key), *other.evidence.get(key, ()))
@@ -60,13 +57,6 @@ class Row:
 
 def page_spans(spans):
     return list(dict.fromkeys(s.block.page for s in spans))
-
-
-def matches(pattern, spans):
-    """Regex matches in a logical passage, mapped back to original blocks."""
-    text = '\n'.join(s.text for s in spans)
-    for m in pattern.finditer(text):
-        yield m, slice_spans(spans, m.start(), m.end())
 
 
 def slice_spans(spans, lo, hi):

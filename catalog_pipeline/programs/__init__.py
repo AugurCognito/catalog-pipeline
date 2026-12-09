@@ -136,18 +136,23 @@ def discover(blocks, school_id, courseleaf=False):
                         award, heading.span())
                 row.put('award_source_pdf_pages', [heading.page], heading.span())
                 row.put('award_source_block_ids', [heading.id], heading.span())
-            name = re.sub(r'^(?:curriculum (?:in|for)|major in)\s+', '', title, flags=re.I)
-            name = re.split(r'\s+[—–]\s+', name, maxsplit=1)[0]
-            if name in tokens and '—' in title:
-                name = title.split('—', 1)[1].strip()
-            name = re.sub(r'\s+(?:Minor|Major|Graduate Certificate|Certificate)$', '', name, flags=re.I)
-            option = re.search(r'(?:\(|\s+[—–]\s+)([^()]+(?:Option|Track|Concentration))\)?$',
-                               re.sub(r'\s+—\s+[A-Z][A-Za-z.]+$', '', title), re.I)
+            raw_title = heading.text
+            preface = re.match(r'\s*(?:curriculum\s+(?:in|for)\s+|major\s+in\s+)?', raw_title, re.I)
+            lo, hi = preface.end(), len(raw_title.rstrip())
+            if split := re.search(r'\s+[—–]\s+', raw_title[lo:]):
+                if raw_title[lo:lo+split.start()].strip() in tokens:
+                    lo += split.end()
+                else:
+                    hi = lo+split.start()
+            if suffix := re.search(r'\s+(?:Minor|Major|Graduate\s+Certificate|Certificate)$', raw_title[lo:hi], re.I):
+                hi = lo+suffix.start()
+            option = re.search(r'(?:\(|\s+[—–]\s+)([^()]+(?:Option|Track|Concentration))\)?(?:\s+—\s+[A-Z][A-Za-z.]+)?$',
+                               raw_title, re.I)
             if option:
-                row.put('concentration_name_raw', option[1], heading.span())
-                name = name.split('(', 1)[0].rstrip()
-            if name and name not in tokens:
-                row.put('major_name_raw', name, heading.span())
+                row.raw('concentration_name_raw', heading.span(*option.span(1)))
+                hi = min(hi, len(raw_title[:option.start()].rstrip()))
+            if hi > lo and raw_title[lo:hi] not in tokens:
+                row.raw('major_name_raw', heading.span(lo, hi))
             col = next((heads[scope[:j]] for j in range(1, len(scope))
                         if scope[:j] in heads and COLLEGE.search(heads[scope[:j]].text)), None)
             if col:
@@ -210,7 +215,8 @@ def eligible(block):
 
 def set_totals(row, totals, prose):
     matches = [(m, b) for b in totals for m in TOTAL.finditer(b.text)]
-    if not matches:
+    from_prose = not matches
+    if from_prose:
         # Only use a prose total when there is no ambiguous second amount.
         matches = [(m, b) for b in prose for m in PROSE_TOTAL.finditer(b.text)]
         if len({(m[1], m[2]) for m, _ in matches}) > 1:
@@ -221,10 +227,11 @@ def set_totals(row, totals, prose):
     hi, hb = max(matches, key=lambda x: float(x[0][2] or x[0][1]))
     row.put('total_required_credits_min', lo[1], lb.span(*lo.span(1)))
     ix = 2 if hi[2] else 1
-    row.put('total_required_credits_max', hi[ix], hb.span(*hi.span(ix)))
+    if hi[2] or not from_prose or 'minimum' not in hi[0].casefold():
+        row.put('total_required_credits_max', hi[ix], hb.span(*hi.span(ix)))
 
 
-def materialize(program, labels, nodes, by_id):
+def materialize(program, labels, by_id):
     p, row = program, program.row
     direct = set(b.id for b in p.direct)
     descriptions, fields = defaultdict(list), defaultdict(list)
@@ -266,8 +273,11 @@ def materialize(program, labels, nodes, by_id):
     for s in fields.get('stated_duration_raw', ()):
         if m := YEARS.search(s.text):
             lo = WORD_NUMBERS.get(m[1].casefold(), m[1])
-            row.put('program_duration_years_min', lo, s.block.span(*m.span(1)))
-            row.put('program_duration_years_max', m[2] or lo, s.block.span(*m.span(2 if m[2] else 1)))
+            lead = s.text[max(0, m.start()-28):m.start()].casefold().rstrip()
+            if not lead.endswith(('within', 'up to', 'at most', 'maximum of', 'no more than')):
+                row.put('program_duration_years_min', lo, s.block.span(*m.span(1)))
+            if m[2] or not lead.endswith(('at least', 'minimum of', 'no less than')):
+                row.put('program_duration_years_max', m[2] or lo, s.block.span(*m.span(2 if m[2] else 1)))
             break
     spans = [p.title.span()] + [b.span() for b in p.direct if b.kind not in {'artifact', 'course'}]
     row.put('degree_pdf_pages', page_spans(spans), *spans)

@@ -10,6 +10,7 @@ from pathlib import Path
 import random
 import re
 import resource
+import sys
 from time import perf_counter
 
 from .classify import load, select
@@ -63,7 +64,7 @@ def benchmark(args):
         scored = False
     else:
         scored = True
-    print(f'Loading {args.classifier}/{args.device} for {len(blocks)} {args.split} blocks', flush=True)
+    print(f'Loading {args.classifier}/{args.device} for {len(blocks)} {args.split} blocks', file=sys.stderr, flush=True)
     t = perf_counter()
     model = load(args.classifier, args.device, args.threads)
     load_seconds = perf_counter()-t
