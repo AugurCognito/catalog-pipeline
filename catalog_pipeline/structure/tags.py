@@ -16,7 +16,7 @@ class Tag:
     note: str = ''
 
 
-def read_tags(path, pages):
+def read_tags(path, pages, tagged_pages=None):
     index, count = defaultdict(dict), Counter()
     with pikepdf.open(path) as doc:
         root = doc.Root.get('/StructTreeRoot')
@@ -31,8 +31,11 @@ def read_tags(path, pages):
         while stack:
             item, page, tag = stack.pop()
             if isinstance(item, int):
-                if page in wanted and tag != Tag():
-                    index[page][item] = tag
+                if page in wanted:
+                    if tagged_pages is not None:
+                        tagged_pages.add(page)
+                    if tag != Tag():
+                        index[page][item] = tag
             elif isinstance(item, pikepdf.Array):
                 stack.extend((v, page, tag) for v in reversed(item))
             elif isinstance(item, pikepdf.Dictionary):
@@ -43,8 +46,11 @@ def read_tags(path, pages):
                 pg = item.get('/Pg')
                 if pg is not None:
                     page = numbers.get(pg.objgen, page)
-                if (mcid := item.get('/MCID')) is not None and page in wanted and tag != Tag():
-                    index[page][int(mcid)] = tag
+                if (mcid := item.get('/MCID')) is not None and page in wanted:
+                    if tagged_pages is not None:
+                        tagged_pages.add(page)
+                    if tag != Tag():
+                        index[page][int(mcid)] = tag
                 if t := item.get('/S'):
                     role = str(roles.get(str(t), t)).lstrip('/')
                     count[role] += 1
