@@ -20,10 +20,15 @@ from .structure import extract
 
 def label_batches(classifier, blocks, vocabulary, size, threshold):
     labels = {}
-    for batch in batched(blocks, size):
+    # Bucket by approximate token length to reduce padding; emission order still
+    # comes from the PDF tape, not the order in which blocks are classified.
+    ordered = sorted(blocks, key=lambda b: len(b.text) + sum(map(len, b.path[-2:])))
+    for offset, batch in enumerate(batched(ordered, size)):
         scores = classifier.predict(list(batch), vocabulary)
         for b, probabilities in zip(batch, scores, strict=True):
             labels[b.id] = select(probabilities, threshold)
+        if (offset * size) // 500 < ((offset + 1) * size) // 500:
+            print(f'  labeled {len(labels)}/{len(blocks)} blocks in this section', flush=True)
     return labels
 
 

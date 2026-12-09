@@ -40,9 +40,13 @@ def test_verbatim_rules_contact_credits_and_census():
 
 def test_multiblock_later_credits():
     entries, _ = parse_courses([Block(1, 'a', 'AH 109: Title'),
-                                Block(1, 'b', 'Semester Hours: 3')], 'school')
-    assert entries['AH 109'].values['credits_min'] == '3'
-    assert entries['AH 109'].evidence['credits_min'][0].block.id == 'b'
+                                Block(1, 'b', 'Semester Hours: 3'),
+                                Block(1, 'c', 'Clinical foundations in context.')], 'school')
+    row = entries['AH 109']
+    assert row.values['credits_min'] == '3'
+    assert row.evidence['credits_min'][0].block.id == 'b'
+    assert row.values['course_description_raw'] == 'Clinical foundations in context.'
+    assert row.evidence['course_description_raw'][0].block.id == 'c'
 
 
 def test_wrapped_reference_is_counted_but_not_a_boundary():

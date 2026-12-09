@@ -6,7 +6,7 @@ from pathlib import Path
 from ..model import TABLES
 
 SCHEMA = json.loads((Path(__file__).resolve().parents[1] / 'schema.json').read_text())
-EVIDENCE = ('table', 'row_id', 'column', 'page', 'block_id', 'char_start', 'char_end')
+EVIDENCE = ('table', 'row_id', 'column', 'page', 'block_id', 'char_start', 'char_end', 'data_row')
 
 
 def csv_value(value):
@@ -28,7 +28,7 @@ def export(out, tables, blocks, labels):
             with (out / f'{table}.csv').open('w', newline='', encoding='utf-8-sig') as file:
                 writer = csv.DictWriter(file, fieldnames=SCHEMA[table])
                 writer.writeheader()
-                for row in rows:
+                for number, row in enumerate(rows, 1):
                     if row.id in ids:
                         raise ValueError(f'Duplicate {table} row ID {row.id}')
                     ids.add(row.id)
@@ -37,7 +37,7 @@ def export(out, tables, blocks, labels):
                         for s in spans:
                             if not 0 <= s.start < s.end <= len(s.block.text):
                                 raise ValueError(f'Invalid evidence span {table}/{row.id}/{key}: {s}')
-                            evidence.writerow((table, row.id, key, s.block.page, s.block.id, s.start, s.end))
+                            evidence.writerow((table, row.id, key, s.block.page, s.block.id, s.start, s.end, number))
     with (out / 'blocks.jsonl').open('w', encoding='utf-8') as file:
         for b in blocks:
             document = asdict(b)

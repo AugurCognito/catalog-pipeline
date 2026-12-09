@@ -47,6 +47,10 @@ def test_cli_auburn_slice(tmp_path):
         b = tape[e['block_id']]
         assert 0 <= int(e['char_start']) < int(e['char_end']) <= len(b['text'])
         assert int(e['page']) == b['page']
+        if e['table'] == TABLES[3]:
+            requirement = requirements[int(e['data_row'])-1]
+            assert e['row_id'].startswith(requirement['requirement_item_id'] + ':')
+            assert requirement[e['column']]
     report = read_json(out/'report.json')
     assert report['structure']['tags']['Table'] == 1240
     assert report['course_census']['parsed_distinct'] == len(courses)

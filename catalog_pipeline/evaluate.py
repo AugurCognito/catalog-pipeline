@@ -81,6 +81,8 @@ def benchmark(args):
     for batch in batched(blocks, args.batch_size):
         predictions = model.predict([b for _, b in batch], PROGRAM)
         scores.update({(name, b.id): p for (name, b), p in zip(batch, predictions, strict=True)})
+        if (len(scores) - len(batch)) // 100 < len(scores) // 100:
+            print(f'  labeled {len(scores)}/{len(blocks)} benchmark blocks', file=sys.stderr, flush=True)
     vram = 0.
     if args.device == 'cuda':
         model.torch.cuda.synchronize()

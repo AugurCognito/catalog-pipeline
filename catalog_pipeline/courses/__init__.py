@@ -99,9 +99,12 @@ def parse_courses(blocks, school_id, patterns=HEADS):
     unmatched = []
     buffer = []
 
+    def official_section(block):
+        return any('courses of instruction' in p.casefold() or p.casefold() == 'course descriptions'
+                   for p in block.path)
+
     def count(span, code):
-        official = any('courses of instruction' in p.casefold() or p.casefold() == 'course descriptions'
-                       for p in span.block.path)
+        official = official_section(span.block)
         census[code] += 1
         if official:
             central[code] += 1
@@ -144,14 +147,18 @@ def parse_courses(blocks, school_id, patterns=HEADS):
             else:
                 found.append(hit)
         if not found:
-            if buffer and b.text and (b.kind == 'course' or b.page == buffer[-1].block.page+1
-                                     or buffer[-1].block.id == b.id):
-                buffer.append(b.span())
-            elif buffer and not any(p.match('\n'.join(s.text for s in buffer)) for p in patterns):
-                # Later credits line or a wrapped heading in untagged documents.
-                buffer.append(b.span())
-            else:
-                flush()
+            if buffer and b.kind == 'text' and b.scope == buffer[0].block.scope:
+                first, last = buffer[0].block, buffer[-1].block
+                if b.page - last.page <= 1 and official_section(first):
+                    buffer.append(b.span())
+                    continue
+                if b.page == last.page:
+                    partial = parse_entry(buffer, school_id, patterns)
+                    if not partial or 'course_description_raw' not in partial.values:
+                        # A later credits line, wrapped head, or the first description paragraph.
+                        buffer.append(b.span())
+                        continue
+            flush()
             continue
         if found[0].start() and buffer:
             buffer.append(b.span(0, found[0].start()))
