@@ -103,3 +103,16 @@ Design rules that came out of the research:
 - Keep the code small and readable: a folder per stage, pure functions, tests beside code. No speculative features.
 - Do not modify `~/work/college-cataloguer`.
 - When finished, print a short summary and the path to REPORT.md.
+
+## Update: there is a GPU (read this before installing torch)
+
+The box has an NVIDIA GeForce GTX 1650 (Turing, compute 7.5, 4 GB VRAM, host driver 610.57). Inside the `dev`
+distrobox the device nodes are present but the driver libraries are not on the default path. They are linked into
+`~/.local/lib/nvidia-host` (from `/run/host/usr/lib64`). To use the GPU:
+
+- `export LD_LIBRARY_PATH=$HOME/.local/lib/nvidia-host:$LD_LIBRARY_PATH` (put it in the venv activate script or the
+  run command); `nvidia-smi` is at `/run/host/usr/bin/nvidia-smi`.
+- Install a CUDA build of torch (the PyPI wheel bundles the CUDA runtime) and check `torch.cuda.is_available()`.
+- Run GLiNER2.5-Decide and Laya on `cuda` in fp16 where they support it; 4 GB is enough for these 340-421M models,
+  but keep batch sizes modest and report peak VRAM. Keep a `--device cpu|cuda` option and report throughput on both
+  (blocks per second) in REPORT.md, so the 20,000-catalog projection covers CPU-only and GPU machines.
