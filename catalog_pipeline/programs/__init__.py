@@ -21,6 +21,7 @@ STOP = re.compile(r'^(?:majors?|(?:graduate )?minor(?:s| programs)?|(?:graduate 
                   r'courses|requirements|college core|admissions?)[:\s]*$', re.I)
 NOT_PROGRAM = re.compile(r'\b(?:requirements|policies|advising|transfer|courses|electives|prerequisites|admissions|registration)\b', re.I)
 ABM = re.compile(r'\(ABM\) Programs', re.I)
+GRADUATE_PROGRAMS = re.compile(r'graduate programs', re.I)
 DIRECTORY_HEADING = re.compile(r'^(?:majors|(?:undergraduate |graduate )?minors|graduate programs|departments)$', re.I)
 TOTAL = re.compile(r'(?im)\bTotal(?: Required)? (?:Hours|Credits)[:\s]+(\d+(?:\.\d+)?)(?:\s*[-–]\s*(\d+(?:\.\d+)?))?\b')
 PROSE_TOTAL = re.compile(r'(?i)\b(?:requires? (?:a minimum of )?|minimum of |total of )(\d+(?:\.\d+)?)'
@@ -174,6 +175,13 @@ def discover(blocks, school_id, courseleaf=False):
         else:
             for i in range(1, len(b.scope)+1):
                 ancestors[b.scope[:i]].append(b)
+    # Outline levels without a heading block on the page (a department bookmark, say)
+    # still name their scope through each block's path.
+    names = dict((s, h.text) for s, h in heads.items())
+    for b in blocks:
+        for i in range(min(len(b.scope), len(b.path))):
+            names.setdefault(b.scope[:i+1], b.path[i])
+    branches = {p.scope[:i] for p in result for i in range(1, len(p.scope)+1)}
     for p in result:
         source_scope = p.scope
         if p.award == 'ABM':
@@ -186,17 +194,26 @@ def discover(blocks, school_id, courseleaf=False):
                     if b.scope == s and b.kind == 'text':
                         p.shared.append((b, 'department'))
                 source_scope = s
+        levels = {}
         for depth in range(1, len(source_scope)):
-            scope = source_scope[:depth]
-            h = heads.get(scope)
-            if not h or SECTION.fullmatch(h.text):
+            name = names.get(source_scope[:depth], '')
+            if not name or SECTION.fullmatch(name) or GRADUATE_PROGRAMS.fullmatch(name.strip()):
                 continue
-            kind = 'college' if COLLEGE.search(h.text) else 'department'
+            kind = 'college' if COLLEGE.search(name) else 'department'
             # Aside from college-wide material, only inherit from the immediate family.
-            if kind != 'college' and depth < len(source_scope)-2:
-                continue
+            if kind == 'college' or depth >= len(source_scope)-2:
+                levels[depth] = kind
+        for depth, kind in levels.items():
+            scope = source_scope[:depth]
             for b in (*ancestors[scope], *(direct[scope][0].direct if scope in direct else ())):
                 if b.kind != 'text' or b.scope[:depth] != scope:
+                    continue
+                # Text under a sibling branch that leads to other programs belongs to them.
+                branch = b.scope[:depth+1]
+                if len(b.scope) > depth and branch != source_scope[:depth+1] and branch in branches:
+                    continue
+                # Text further down this program's own line is inherited at its own level.
+                if any(len(b.scope) >= d and b.scope[:d] == source_scope[:d] for d in levels if d > depth):
                     continue
                 if b.scope != scope and b.scope in heads and any(
                         exclusive.lower() in b.path[-1].lower() for exclusive in ('courses', 'minor', 'certificate', 'curriculum')):
@@ -239,7 +256,9 @@ def materialize(program, labels, by_id):
         for label in sorted(labels.get(b.id, ())):
             if label in DESCRIPTIONS:
                 if scope in {'department', 'college'}:
-                    actual = scope
+                    # The outline decides college or department; an overview of the whole
+                    # major is the one narrower level that inherited text can describe.
+                    actual = 'major' if label == 'major_description' and scope == 'department' else scope
                 else:
                     actual = ('concentration' if row.values['program_record_type'] == 'concentration' else 'program')
                 descriptions[actual].append(b.span())
@@ -249,7 +268,8 @@ def materialize(program, labels, by_id):
                     fields['major_description_raw'].append(b.span())
             elif label in FIELDS:
                 if b.id not in direct:
-                    if scope == 'college' and label not in {'accreditation', 'pedagogy'}:
+                    if scope == 'college' and label not in {'accreditation', 'pedagogy', 'admission_requirements',
+                                                            'graduation_requirements'}:
                         continue
                     explicit = awards(b.path[-1]) if b.path else []
                     parent_awards = set(awards(' '.join(b.text.split()[:12])))
