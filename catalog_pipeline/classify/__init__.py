@@ -87,9 +87,9 @@ class Laya:
         return [dict.fromkeys(labels, 0.) | row['answers']['kind']['probabilities'] for row in rows]
 
 
-def load(kind, device='cpu', threads=4, laya_format=LAYA_FORMAT, ollama_model=None, ollama_ctx=4096):
+def load(kind, device='cpu', threads=4, laya_format=LAYA_FORMAT, ollama_model=None, ollama_ctx=4096, ollama_labels=1):
     if kind == 'ollama':
-        return Ollama(ollama_model or 'qwen3.5:4b', ollama_ctx)
+        return Ollama(ollama_model or 'qwen3.5:4b', ollama_ctx, ollama_labels)
     if kind == 'clef-replay':
         return ClefReplay()
     if kind == 'laya':

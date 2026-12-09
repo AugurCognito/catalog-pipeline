@@ -45,8 +45,8 @@ def render(group):
 class Ollama:
     threshold = .5
 
-    def __init__(self, model=OLLAMA_MODEL, ctx=4096):
-        self.model, self.ctx = model, ctx
+    def __init__(self, model=OLLAMA_MODEL, ctx=4096, most=1):
+        self.model, self.ctx, self.most = model, ctx, most
         self.calls = self.cached = 0
         self.in_tokens = self.out_tokens = 0
         CACHE.mkdir(parents=True, exist_ok=True)
@@ -66,12 +66,14 @@ class Ollama:
         raise RuntimeError(f'Ollama at {HOST} does not have {self.model}; pull it first')
 
     def _ask(self, system, user, n, labels):
-        props = {str(i): {'type': 'string', 'enum': list(labels)} for i in range(1, n + 1)}
+        one = {'type': 'string', 'enum': list(labels)}
+        each = one if self.most == 1 else {'type': 'array', 'items': one, 'minItems': 1, 'maxItems': self.most}
+        props = {str(i): each for i in range(1, n + 1)}
         body = dict(model=self.model, stream=False, think=False,
                     format={'type': 'object', 'properties': props, 'required': list(props),
                             'additionalProperties': False},
                     messages=[{'role': 'system', 'content': system}, {'role': 'user', 'content': user}],
-                    options=dict(temperature=0, num_ctx=self.ctx, num_predict=16 * n + 64))
+                    options=dict(temperature=0, num_ctx=self.ctx, num_predict=(16 if self.most == 1 else 12 + 14 * self.most) * n + 64))
         req = urllib.request.Request(f'{HOST}/api/chat', data=json.dumps(body).encode(),
                                      headers={'Content-Type': 'application/json'})
         with urllib.request.urlopen(req, timeout=1200) as r:
@@ -81,10 +83,18 @@ class Ollama:
         return reply['message']['content']
 
     def predict(self, blocks, labels):
+        if self.most == 1:
+            task, answer_as = 'choose exactly one label from this list', 'its label'
+        else:
+            # One paragraph often describes a program, its careers and its teaching at once.
+            task = (f'list every label that applies from this list, most important first, at most {self.most}; '
+                    'most blocks need only one, but a block that also states careers, teaching, requirements '
+                    'or outcomes gets those labels too')
+            answer_as = 'a list of its labels'
         system = ('You label text blocks from a university catalog page. Each block sits under the heading '
-                  'shown above it. For every numbered block, choose exactly one label from this list:\n'
+                  f'shown above it. For every numbered block, {task}:\n'
                   + '\n'.join(f'- {k}: {v}' for k, v in labels.items())
-                  + '\n\nAnswer with a JSON object mapping every block number to its label.')
+                  + f'\n\nAnswer with a JSON object mapping every block number to {answer_as}.')
         ordered = sorted(blocks, key=lambda b: (b.page, b.id))
         groups = list(chunks(ordered))
         result, t0 = {}, time.time()
@@ -101,7 +111,10 @@ class Ollama:
                         answer = {int(k): v for k, v in json.loads(raw).items()}
                     except (json.JSONDecodeError, ValueError):
                         continue
-                    if set(answer) == set(range(1, len(group) + 1)) and set(answer.values()) <= set(labels):
+                    if self.most > 1 and all(isinstance(v, list) and v for v in answer.values()):
+                        answer = {k: list(dict.fromkeys(v))[:self.most] for k, v in answer.items()}
+                    chosen = {x for v in answer.values() for x in ([v] if isinstance(v, str) else v)}
+                    if set(answer) == set(range(1, len(group) + 1)) and chosen <= set(labels):
                         break
                 else:
                     raise RuntimeError(f'{self.model} gave no valid labels for page {group[0].page} after 3 tries: {raw[:300]}')
@@ -114,4 +127,5 @@ class Ollama:
             if done % 20 == 0 or done == len(groups):
                 print(f'  ollama {self.model}: {done}/{len(groups)} page groups, {self.calls} calls, '
                       f'{self.cached} cached, {time.time() - t0:.0f}s', flush=True)
-        return [dict.fromkeys(labels, 0.) | {result[b.id]: 1.} for b in blocks]
+        picked = {k: [v] if isinstance(v, str) else v for k, v in result.items()}
+        return [dict.fromkeys(labels, 0.) | dict.fromkeys(picked[b.id], 1.) for b in blocks]

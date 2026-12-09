@@ -63,12 +63,12 @@ def classify(args, front, narrative, timings, document_id):
         timings['classifier_queue_seconds'] = perf_counter()-t if args.classifier_lock else 0.
         t = perf_counter()
         classifier = load(args.classifier, args.device, args.threads, args.laya_format,
-                          args.ollama_model, args.ollama_ctx)
+                          args.ollama_model, args.ollama_ctx, args.ollama_labels)
         timings['classifier_load_seconds'] = perf_counter()-t
         threshold = args.threshold if args.threshold is not None else getattr(classifier, 'threshold', .2)
         info = ({'input_format': classifier.input_format, 'revision': classifier.revision}
                 if args.classifier == 'laya' else
-                {'revision': classifier.revision} if args.classifier == 'ollama' else {})
+                {'revision': classifier.revision, 'labels_per_block': args.ollama_labels} if args.classifier == 'ollama' else {})
         t = perf_counter()
         front_labels, labels = {}, {}
         if args.reuse_laya_output:
@@ -225,6 +225,7 @@ def main(argv=None):
     r.add_argument('--reuse-laya-output', type=Path, help='reuse exact text-only decisions from the same PDF')
     r.add_argument('--ollama-model', default='qwen3.5:4b', help='model on the local Ollama server')
     r.add_argument('--ollama-ctx', type=positive_int, default=4096)
+    r.add_argument('--ollama-labels', type=positive_int, default=1, help='most labels the model may give one block')
     r.add_argument('--out', type=Path, required=True)
     r.add_argument('--pages', help='1-based PDF pages: 28,46,606-607,1789-1791')
     r.add_argument('--batch-size', type=positive_int, default=4)
