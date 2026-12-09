@@ -32,7 +32,11 @@ def test_mixed_routes_use_content_not_filename(tmp_path):
         scan = pdf.new_page(width=420, height=260)
         scan.insert_image(scan.rect, pixmap=raster)
         pdf.save(path)
-    blocks, _, _, report = extract(path)
+    checkpoint = (tmp_path/'ocr.sqlite', 'test-document')
+    blocks, _, _, report = extract(path, checkpoint_info=checkpoint)
+    assert report['ocr_cached_pages'] == 0
+    backed_up, _, _, cached = extract(path, checkpoint_info=checkpoint)
+    assert cached['ocr_cached_pages'] == 1 and backed_up == blocks
     assert report['document_route'] == 'mixed'
     assert report['route_counts'] == {'layout': 1, 'ocr': 1}
     assert any(b.page == 2 and 'Example University' in b.text for b in blocks)

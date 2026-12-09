@@ -91,8 +91,9 @@ def run(args):
     timings = {}
     with args.pdf.open('rb') as f:
         document_id = file_digest(f, 'sha256').hexdigest()
+    checkpoint_info = (args.ocr_checkpoint, document_id) if args.ocr_checkpoint else None
     blocks, _, metadata, structure = extract(args.pdf, args.pages, args.structure, args.ocr_backend,
-                                             args.ocr_device, args.ocr_workers)
+                                             args.ocr_device, args.ocr_workers, checkpoint_info)
     timings['structure_seconds'] = perf_counter()-started
     print(f"Read {structure['pages_read']}/{structure['pdf_pages']} pages: {len(blocks)} blocks, "
           f"{structure['tag_cells']} tagged / {structure['layout_cells']} inferred table cells, "
@@ -199,6 +200,7 @@ def main(argv=None):
                    help='OCR engine used only on OCR-routed pages')
     r.add_argument('--ocr-device', choices=('cpu', 'cuda'), default='cpu')
     r.add_argument('--ocr-workers', type=positive_int, default=1, help='parallel OCR processes (CPU only)')
+    r.add_argument('--ocr-checkpoint', type=Path, help='resume OCR pages from a local SQLite checkpoint')
     r.add_argument('--laya-format', choices=('legacy', 'text-only', 'prose'), default=LAYA_FORMAT)
     r.add_argument('--classifier-pages', help='limit prose inference only, leaving structural extraction on --pages')
     r.add_argument('--classifier-lock', type=Path, help='serialize the classifier stage of concurrent jobs')

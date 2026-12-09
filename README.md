@@ -24,7 +24,7 @@ Run `python -m pytest` from the checkout. Auburn end-to-end and gold tests requi
 
 `--structure auto` (default) uses content on each page: usable tagged text → tags and bookmarks, usable untagged text → geometry, missing or garbled text → OCR and then the same geometry path. Force `--structure tags|layout|ocr` to diagnose a document. `report.json` lists the page number, selected route, reason and triage signals. OCR is only loaded when a page needs it, and an engine failure stops the run rather than changing engines silently.
 
-Install `tesseract` and `tesseract-langpack-eng` in the dev distrobox for the default CPU OCR. `--ocr-workers N` enables CPU multiprocessing. To compare the optional local PP-OCRv5 detector/recognizer, use `bash scripts/install-ocr.sh` and `--ocr-backend rapidocr --ocr-device cuda` (or `cpu`). `--device` controls the prose classifier independently. Both OCR engines provide text boxes; they do not supply a table or heading tree.
+Install `tesseract` and `tesseract-langpack-eng` in the dev distrobox for the default CPU OCR. `--ocr-workers N` enables CPU multiprocessing. `--ocr-checkpoint runs/scan.sqlite` saves page geometry as OCR finishes, so an interrupted run can resume with the same input and engine; cached page counts are reported separately. To compare the optional local PP-OCRv5 detector/recognizer, use `bash scripts/install-ocr.sh` and `--ocr-backend rapidocr --ocr-device cuda` (or `cpu`). `--device` controls the prose classifier independently. Both OCR engines provide text boxes; they do not supply a table or heading tree.
 
 ```bash
 .venv/bin/python -m catalog_pipeline.degrade 'data/Auburn Catalog 2022-2023.pdf'
@@ -33,7 +33,7 @@ Install `tesseract` and `tesseract-langpack-eng` in the dev distrobox for the de
 bash scripts/measure_worst_case.sh
 ```
 
-The benchmark script extracts all four PDFs fully, with Laya scoped to the same gold program/context pages (`--classifier-pages`); regular CLI runs classify all eligible prose. Logs, scores and sampled process-tree resource data go under `runs/worst-case/`. See `REPORT-worst-case.md` for the comparison and limits.
+By default the benchmark script extracts all four PDFs fully, with Laya scoped to the same gold program/context pages (`--classifier-pages`); regular CLI runs classify all eligible prose. `SCAN_SCOPE=gold bash scripts/measure_worst_case.sh scan-clean scan-bad` uses the gold scan slice; `OCR_CHECKPOINT=1` enables a separate database for each scan. Use `RUN_DIR` and `OUT_DIR` to keep retries separate. Logs, scores and sampled process-tree resource data go under `runs/worst-case/`. See `REPORT-worst-case.md` for the comparison and limits.
 
 ## Data contract
 

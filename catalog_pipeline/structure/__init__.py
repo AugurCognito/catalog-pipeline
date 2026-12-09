@@ -1,5 +1,6 @@
 """Extract a page-local text tape, joining outline, tagged cells and headings."""
 from collections import Counter, defaultdict
+from contextlib import nullcontext
 from dataclasses import dataclass
 import re
 from time import perf_counter
@@ -90,7 +91,39 @@ def atoms(page, tag_index, courseleaf):
                    tag.table if tag else '', tag.row if tag else '')
 
 
-def extract(path, page_spec=None, structure='auto', ocr_backend='tesseract', ocr_device='cpu', ocr_workers=1):
+def prepare_ocr(path, doc, targets, engine, backend, workers, checkpoint_info):
+    from .ocr import parallel_pages
+
+    store = nullcontext()
+    if checkpoint_info is not None:
+        from .ocr_checkpoint import checkpoint
+
+        checkpoint_path, digest = checkpoint_info
+        store = checkpoint(checkpoint_path, digest, engine.status)
+    t = perf_counter()
+    geometric = {}
+    with store as cache:
+        if cache is not None:
+            for p in targets:
+                if (found := cache.read(p)) is not None:
+                    geometric[p] = found
+        cached = len(geometric)
+        if cached:
+            print(f'  Restored OCR geometry for {cached}/{len(targets)} pages from checkpoint', flush=True)
+        missing = [p for p in targets if p not in geometric]
+        recognized = (parallel_pages(path, missing, backend, workers) if workers > 1 and missing
+                      else (engine.page_lines(doc[p-1]) for p in missing))
+        for i, result in enumerate(recognized, cached+1):
+            if cache is not None:
+                cache.write(result)
+            geometric[result.page] = result
+            if i % 50 == 0 or i == len(targets):
+                print(f'  OCR {i}/{len(targets)} pages', flush=True)
+    return geometric, cached, perf_counter()-t
+
+
+def extract(path, page_spec=None, structure='auto', ocr_backend='tesseract', ocr_device='cpu', ocr_workers=1,
+            checkpoint_info=None):
     from .layout import LayoutState, PageLines, layout_atoms, lines_from_dict, running_matter
 
     blocks = []
@@ -105,22 +138,17 @@ def extract(path, page_spec=None, structure='auto', ocr_backend='tesseract', ocr
         metadata = dict(doc.metadata)
         geometric = {}
         ocr_seconds = ocr_load_seconds = 0.
+        ocr_cached_pages = 0
         engine = None
         if route_counts['ocr']:
-            from .ocr import make_ocr_engine, parallel_pages
+            from .ocr import make_ocr_engine
 
             t = perf_counter()
             engine = make_ocr_engine(ocr_backend, ocr_device)
             ocr_load_seconds = perf_counter()-t
             targets = [p for p, record in records.items() if record['route'] == 'ocr']
-            t = perf_counter()
-            recognized = (parallel_pages(path, targets, ocr_backend, ocr_workers) if ocr_workers > 1
-                          else (engine.page_lines(doc[p-1]) for p in targets))
-            for i, result in enumerate(recognized, 1):
-                geometric[result.page] = result
-                if i % 50 == 0:
-                    print(f'  OCR {i}/{len(targets)} pages', flush=True)
-            ocr_seconds = perf_counter()-t
+            geometric, ocr_cached_pages, ocr_seconds = prepare_ocr(path, doc, targets, engine, ocr_backend,
+                                                                    ocr_workers, checkpoint_info)
         native_flags = pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES
         for number, record in records.items():
             if record['route'] == 'layout':
@@ -206,6 +234,7 @@ def extract(path, page_spec=None, structure='auto', ocr_backend='tesseract', ocr
                      document_has_tags=doc.xref_get_key(doc.pdf_catalog(), 'StructTreeRoot')[0] != 'null',
                      route_counts=dict(route_counts),
                      page_routes=list(records.values()), ocr_seconds=ocr_seconds, ocr_load_seconds=ocr_load_seconds,
+                     ocr_cached_pages=ocr_cached_pages,
                      ocr_backend=ocr_backend if engine else None, ocr_device=ocr_device if engine else None,
                      ocr_engine=(engine.status | {'pages_processed': route_counts['ocr'], 'workers': ocr_workers}
                                  if engine else None))
