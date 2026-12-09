@@ -5,16 +5,19 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "catalog-pipeline"
 version = "0.1.0"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 dependencies = ["PyMuPDF>=1.28,<2", "pikepdf>=10,<11"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
-gliner2 = ["gliner2[local]"]
+gliner2 = ["gliner2[local]>=2.2,<3"]
 laya = ["laya>=0.5.13,<0.6"]
 
 [tool.setuptools.packages.find]
 include = ["catalog_pipeline*"]
+
+[tool.setuptools.package-data]
+catalog_pipeline = ["schema.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["catalog_pipeline"]

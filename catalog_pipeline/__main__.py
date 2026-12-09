@@ -1,0 +1,152 @@
+import argparse
+from collections import Counter
+from hashlib import file_digest
+from itertools import batched
+import json
+from pathlib import Path
+import resource
+import sys
+from time import perf_counter, process_time
+
+from . import programs, university
+from .classify import load, select
+from .classify.labels import PROGRAM, UNIVERSITY
+from .courses import parse_courses
+from .export import export, template_counts
+from .model import ROOT, TABLES
+from .requirements import links
+from .structure import extract
+
+
+def label_batches(classifier, blocks, vocabulary, size, threshold):
+    labels = {}
+    for batch in batched(blocks, size):
+        scores = classifier.predict(list(batch), vocabulary)
+        for b, probabilities in zip(batch, scores, strict=True):
+            labels[b.id] = select(probabilities, threshold)
+    return labels
+
+
+def positive_int(value):
+    n = int(value)
+    if n <= 0:
+        raise argparse.ArgumentTypeError('must be positive')
+    return n
+
+
+def run(args):
+    started, cpu = perf_counter(), process_time()
+    timings = {}
+    with args.pdf.open('rb') as f:
+        document_id = file_digest(f, 'sha256').hexdigest()
+    blocks, nodes, metadata, structure = extract(args.pdf, args.pages)
+    timings['structure_seconds'] = perf_counter()-started
+    print(f"Read {structure['pages_read']}/{structure['pdf_pages']} pages: {len(blocks)} blocks, "
+          f"{structure['tag_cells']} tagged table cells", flush=True)
+    t = perf_counter()
+    school = university.identity(blocks, metadata, document_id)
+    courses, census = parse_courses(blocks, school.id)
+    degree = programs.discover(blocks, school.id, structure['courseleaf'])
+    timings['discovery_seconds'] = perf_counter()-t
+    warnings = []
+    for name, total, parsed in (('course section', census['official_heads'], census['official_parsed_heads']),
+                                ('whole-document', census['candidate_heads'], census['parsed_heads'])):
+        if total and parsed < .95*total:
+            warnings.append(f'{name} course census: parsed only {parsed}/{total} candidate heads; inspect unmatched')
+    if not courses:
+        warnings.append('No course entries were extracted from the selected pages')
+    if not degree:
+        warnings.append('No programs were extracted from the selected pages')
+    if structure['pages_without_text']:
+        warnings.append(f"{len(structure['pages_without_text'])} selected pages have no extractable text; OCR not run")
+    for warning in warnings:
+        print(f'WARNING: {warning}', file=sys.stderr, flush=True)
+    for c in courses.values():
+        c.inherit(school, 'school_id', 'catalog_year')
+    front = university.candidates(blocks, structure['courseleaf'])
+    relevant = {b.id for p in degree for b in p.direct if programs.eligible(b)}
+    relevant.update(b.id for p in degree for b, _ in p.shared if programs.eligible(b))
+    narrative = [b for b in blocks if b.id in relevant]
+    t = perf_counter()
+    classifier = load(args.classifier, args.device, args.threads)
+    timings['classifier_load_seconds'] = perf_counter()-t
+    threshold = args.threshold if args.threshold is not None else getattr(classifier, 'threshold', .2)
+    count = len(front)+len(narrative)
+    print(f'Classifying {count} prose blocks ({len(front)} front matter, {len(narrative)} program) '
+          f'with {args.classifier}/{args.device}', flush=True)
+    t = perf_counter()
+    if args.device == 'cuda' and args.classifier != 'clef-replay':
+        classifier.torch.cuda.reset_peak_memory_stats()
+    front_labels = label_batches(classifier, front, UNIVERSITY, args.batch_size, threshold)
+    labels = label_batches(classifier, narrative, PROGRAM, args.batch_size, threshold)
+    vram = 0
+    if args.device == 'cuda' and args.classifier != 'clef-replay':
+        classifier.torch.cuda.synchronize()
+        vram = classifier.torch.cuda.max_memory_reserved() / 2**20
+    timings['classification_seconds'] = perf_counter()-t
+    t = perf_counter()
+    university.materialize(school, front, front_labels)
+    by_scope = {b.scope[-1]: b for b in blocks if b.kind == 'heading' and b.scope}
+    requirements = []
+    for p in degree:
+        p.row.inherit(school, 'school_id', 'catalog_year')
+        programs.materialize(p, labels, nodes, by_scope)
+        rs = links(p, courses)
+        for row in rs:
+            row.inherit(school, 'school_id', 'catalog_year')
+        requirements.extend(rs)
+    timings['materialization_seconds'] = perf_counter()-t
+    t = perf_counter()
+    tables = dict(zip(TABLES, ([school], [p.row for p in degree], list(courses.values()), requirements)))
+    counts = export(args.out, tables, blocks)
+    baseline = template_counts(ROOT / 'data/templates')
+    timings['export_seconds'] = perf_counter()-t
+    timings['total_seconds'] = perf_counter()-started
+    timings['cpu_seconds'] = process_time()-cpu
+    report = {'pdf': args.pdf.name, 'page_selection': args.pages or 'all', 'structure': structure,
+              'counts': counts, 'template_counts': baseline, 'course_census': census,
+              'requirements_resolution': dict(Counter(r.values.get('group_link_resolution_status', 'rule_only')
+                                                     for r in requirements)),
+              'filled_fields': {name: dict(Counter(k for row in rows for k in row.values))
+                                for name, rows in tables.items()}, 'warnings': warnings,
+              'classifier': {'name': args.classifier, 'device': args.device, 'batch_size': args.batch_size,
+                             'cpu_threads': args.threads, 'threshold': threshold, 'front_blocks': len(front),
+                             'program_blocks': len(narrative), 'structural_blocks': len(blocks)-count,
+                             'blocks_per_second': count / max(timings['classification_seconds'], .000001)},
+              'timings': timings, 'peak_rss_mib': resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1024,
+              'peak_reserved_vram_mib': vram,
+              'cost': {'paid_requests': 0, 'api_usd': 0., 'compute_cost_included': False}}
+    if args.classifier == 'clef-replay':
+        report['classifier'].update(recorded_blocks_matched=classifier.covered, unclassified=classifier.missing,
+                                    fixture_input_tokens=classifier.recorded_input_tokens)
+        if classifier.missing:
+            warning = f'Clef replay has no recorded result for {classifier.missing}/{count} prose blocks'
+            report['warnings'].append(warning)
+            print(f'WARNING: {warning}', file=sys.stderr, flush=True)
+    (args.out/'report.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
+    print(f'Wrote {args.out} ({", ".join(str(n) for n in counts.values())} rows)', flush=True)
+    return report
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog='python -m catalog_pipeline')
+    command = parser.add_subparsers(dest='command', required=True)
+    r = command.add_parser('run')
+    r.add_argument('pdf', type=Path)
+    r.add_argument('--classifier', choices=('gliner2', 'laya', 'clef-replay'), required=True)
+    r.add_argument('--device', choices=('cpu', 'cuda'), default='cpu')
+    r.add_argument('--out', type=Path, required=True)
+    r.add_argument('--pages', help='1-based PDF pages: 28,46,606-607,1789-1791')
+    r.add_argument('--batch-size', type=positive_int, default=4)
+    r.add_argument('--threads', type=positive_int, default=4)
+    r.add_argument('--threshold', type=float)
+    args = parser.parse_args(argv)
+    if args.threshold is not None and not 0 < args.threshold <= 1:
+        parser.error('--threshold must be in (0, 1]')
+    if args.classifier == 'clef-replay' and args.device != 'cpu':
+        parser.error('Clef replay does not use CUDA')
+    run(args)
+
+
+if __name__ == '__main__':
+    main()

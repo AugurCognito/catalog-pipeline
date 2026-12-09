@@ -15,9 +15,9 @@ class Block:
     path: tuple[str, ...] = ()
     # Structure identity is independent of the rendered heading text.
     scope: tuple[str, ...] = ()
-    group: tuple[str, ...] = ()
     table: str = ''
     row: str = ''
+    x: float = 0.
 
     def span(self, start=0, end=None):
         return Span(self, start, len(self.text) if end is None else end)
@@ -79,4 +79,3 @@ def slice_spans(spans, lo, hi):
             result.append(Span(span.block, span.start + start, span.start + end))
         pos += length + 1
     return result
-PY
